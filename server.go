@@ -19,7 +19,6 @@ import (
 
 	"github.com/YanxinTang/clipboard-online/utils"
 	"github.com/gin-gonic/gin"
-	"github.com/lxn/walk"
 	"github.com/sirupsen/logrus"
 	"golang.org/x/image/bmp"
 )
@@ -132,7 +131,7 @@ func getHandler(c *gin.Context) {
 	}
 
 	if contentType == utils.TypeText {
-		str, err := walk.Clipboard().Text()
+		str, err := utils.Clipboard().Text()
 		if err != nil {
 			c.Status(http.StatusBadRequest)
 			log.WithError(err).Warn("failed to get clipboard")
@@ -151,6 +150,8 @@ func getHandler(c *gin.Context) {
 		bmpBytes, err := utils.Clipboard().Bitmap()
 		if err != nil {
 			log.WithError(err).Warn("failed to get bmp bytes from clipboard")
+			c.JSON(http.StatusBadRequest, gin.H{"error": "无法获取剪切板内容"})
+			return
 		}
 
 		bmpBytesReader := bytes.NewReader(bmpBytes)

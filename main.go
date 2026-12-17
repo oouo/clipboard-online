@@ -92,6 +92,7 @@ func main() {
 	}
 
 	log.Debug("start http server")
+	utils.Clipboard().SetOwnerWindow(app.MainWindow.Handle())
 	app.RunHTTPServer()
 	log.Debug("start app")
 	app.Run()

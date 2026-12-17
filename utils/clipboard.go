@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"runtime"
+	"sync"
 	"syscall"
 	"unsafe"
 
@@ -34,6 +36,11 @@ func Clipboard() *ClipboardService {
 type ClipboardService struct {
 	hwnd                     win.HWND
 	contentsChangedPublisher walk.EventPublisher
+}
+
+// SetOwnerWindow 在启动 HTTP 服务前设置窗口, 避免清空剪贴板后写入时没有所有者.
+func (c *ClipboardService) SetOwnerWindow(hwnd win.HWND) {
+	c.hwnd = hwnd
 }
 
 // ContentsChanged returns an Event that you can attach to for handling
@@ -208,7 +215,9 @@ func (c *ClipboardService) Files() (filenames []string, err error) {
 // SetText sets the current text data of the clipboard.
 func (c *ClipboardService) SetText(s string) error {
 	return c.withOpenClipboard(func() error {
-		win.EmptyClipboard()
+		if !win.EmptyClipboard() {
+			return lastError("EmptyClipboard")
+		}
 		utf16, err := syscall.UTF16FromString(s)
 		if err != nil {
 			return err
@@ -251,7 +260,9 @@ type DROPFILES struct {
 // SetFiles sets the current file drop data of the clipboard.
 func (c *ClipboardService) SetFiles(paths []string) error {
 	return c.withOpenClipboard(func() error {
-		win.EmptyClipboard()
+		if !win.EmptyClipboard() {
+			return lastError("EmptyClipboard")
+		}
 		// https://docs.microsoft.com/en-us/windows/win32/shell/clipboard#cf_hdrop
 		var utf16 []uint16
 		for _, path := range paths {
@@ -300,11 +311,40 @@ func (c *ClipboardService) SetFiles(paths []string) error {
 	})
 }
 
+// 所有请求共享同一个 Windows 剪贴板, 只串行执行打开到关闭之间的操作.
+var systemClipboard = clipboardSession{open: win.OpenClipboard, close: win.CloseClipboard}
+
+type clipboardSession struct {
+	mu    sync.Mutex
+	open  func(win.HWND) bool
+	close func() bool
+}
+
 func (c *ClipboardService) withOpenClipboard(f func() error) error {
-	if !win.OpenClipboard(c.hwnd) {
+	return systemClipboard.run(c.hwnd, f)
+}
+
+func (s *clipboardSession) run(hwnd win.HWND, f func() error) (err error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	// Windows 要求在打开剪贴板的线程上关闭它, 包括协程被重新调度的情况.
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+
+	if !s.open(hwnd) {
 		return lastError("OpenClipboard")
 	}
-	defer win.CloseClipboard()
+	defer func() {
+		if s.close() {
+			return
+		}
+		if err != nil {
+			err = fmt.Errorf("CloseClipboard failed: %w", err)
+			return
+		}
+		err = lastError("CloseClipboard")
+	}()
 
 	return f()
 }
