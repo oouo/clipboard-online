@@ -4,37 +4,85 @@ on:
   push:
     tags:
       - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: read
 
 jobs:
-  create-release:
+  build:
+    # 只处理新建的标签和手动验证, 忽略删除或移动标签的事件.
+    if: github.event_name == 'workflow_dispatch' || github.event.created
     runs-on: windows-latest
+    timeout-minutes: 15
+    outputs:
+      sha256: ${{ steps.checksum.outputs.sha256 }}
     steps:
-      - uses: actions/setup-go@v2
-      - uses: actions/checkout@v2
-      - name: Set env
-        run: echo $("RELEASE_VERSION=" + "${{ github.ref }}".Substring(10)) >> $env:GITHUB_ENV
-      - run: go get github.com/akavel/rsrc
-      - name: Build project
-        run: /bin/bash build.sh -v "${{ env.RELEASE_VERSION }}"
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          check-latest: true
+
+      - name: Generate Windows manifest and icon
+        run: go run github.com/akavel/rsrc@v0.10.2 -arch amd64 -manifest clipboard-online.manifest -ico app.ico -o rsrc.syso
+
+      - name: Test
+        run: go test -mod=readonly ./...
+
+      - name: Build Windows x64 executable
+        shell: pwsh
+        run: |
+          $version = if ($env:GITHUB_REF_TYPE -eq 'tag') { $env:GITHUB_REF_NAME } else { "dev-$($env:GITHUB_SHA.Substring(0, 7))" }
+          if ($version -cnotmatch '^[a-zA-Z0-9._+-]+$') { throw 'Invalid version for release build' }
+          go build -mod=readonly -trimpath -ldflags="-s -w -H windowsgui -X main.mode=release -X main.version=$version" -o release/clipboard-online.exe .
+
+      - name: Calculate SHA-256
+        id: checksum
+        shell: pwsh
+        run: |
+          $hash = (Get-FileHash -LiteralPath release/clipboard-online.exe -Algorithm SHA256).Hash.ToLowerInvariant()
+          "sha256=$hash" >> $env:GITHUB_OUTPUT
+          "Windows x64 SHA-256: $hash" >> $env:GITHUB_STEP_SUMMARY
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: clipboard-online-windows-amd64
+          path: release/clipboard-online.exe
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    # 手动执行和 v-ci-check-* 标签只验证构建, 不创建 Release.
+    if: github.event_name == 'push' && github.ref_type == 'tag' && !startsWith(github.ref_name, 'v-ci-check-')
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: clipboard-online-windows-amd64
+
+      - name: Verify tag and publish executable
         shell: bash
-      - name: Create Release
-        id: create_release
-        uses: actions/create-release@v1
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        with:
-          tag_name: ${{ github.ref }}
-          release_name: Release ${{ github.ref }}
-          body: Release ${{ env.RELEASE_VERSION }}
-          draft: false
-          prerelease: false
-      - name: Upload Release Asset
-        id: upload-release-asset
-        uses: actions/upload-release-asset@v1
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        with:
-          upload_url: ${{ steps.create_release.outputs.upload_url }}
-          asset_path: ./release/clipboard-online.exe
-          asset_name: clipboard-online.exe
-          asset_content_type: application/exe
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          SHA256: ${{ needs.build.outputs.sha256 }}
+        run: |
+          set -euo pipefail
+          echo "$SHA256  clipboard-online.exe" | sha256sum --check
+          revision=$(gh api "repos/$GH_REPO/commits/$GITHUB_REF_NAME" --jq '.sha')
+          [[ "$revision" == "$GITHUB_SHA" ]] || { echo 'Release tag moved during build'; exit 1; }
+
+          gh release create "$GITHUB_REF_NAME" clipboard-online.exe \
+            --verify-tag --title "Release $GITHUB_REF_NAME" --generate-notes \
+            --notes "Windows x64 · clipboard-online.exe · SHA-256: \`$SHA256\`"
+
+          digest=$(gh api "repos/$GH_REPO/releases/tags/$GITHUB_REF_NAME" \
+            --jq '.assets[] | select(.name == "clipboard-online.exe" and .state == "uploaded") | .digest')
+          [[ "$digest" == "sha256:$SHA256" ]] || { echo 'Release asset SHA-256 mismatch'; exit 1; }
