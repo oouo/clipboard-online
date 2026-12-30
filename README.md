@@ -19,7 +19,7 @@ clipboard-online is an application to share cilpboard text between Windows and i
 
 2. From source code(only windows now)
 
-    Before you build, make sure you have installed golang. If not, maybe you need [this](https://golang.org/dl/)
+    Building from source requires [Go 1.24 or later](https://go.dev/dl/).
 
     - `git clone git@github.com:YanxinTang/clipboard-online.git`
     - `cd clipboard-online`
@@ -43,6 +43,12 @@ clipboard-online is an application to share cilpboard text between Windows and i
       - ![Paste](./images/paste.png)
 3. Set ip address and authkey (default is empty string). Reference [https://www.kejiwanjia.com/jiaocheng/zheteng/83030.html](https://www.kejiwanjia.com/jiaocheng/zheteng/83030.html)
 4. Have fun...😊
+
+#### Pasting iPhone screenshots
+
+Send a single HEIC or HEIF image and press `Ctrl+V` in an app that accepts images. The Windows app decodes the image locally and offers both a bitmap and a PNG file. Your existing shortcut works unchanged. Pasting into a folder or reading the clipboard through the API returns the PNG.
+
+Both files follow the `reserveHistory` setting. Multiple files, images that fail to decode, and images with a coded size above 16,777,216 pixels are copied in their original format.
 
 ### For Android users
 

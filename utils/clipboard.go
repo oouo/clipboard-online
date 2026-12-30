@@ -1,9 +1,11 @@
 package utils
 
 import (
+	"bytes"
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"image"
 	"reflect"
 	"runtime"
 	"sync"
@@ -13,6 +15,7 @@ import (
 	"github.com/lxn/walk"
 	"github.com/lxn/win"
 	log "github.com/sirupsen/logrus"
+	"golang.org/x/image/bmp"
 	"golang.org/x/sys/windows"
 )
 
@@ -249,66 +252,86 @@ func (c *ClipboardService) SetText(s string) error {
 	})
 }
 
-type DROPFILES struct {
-	pFiles uintptr
-	pt     uintptr
-	fNC    bool
-	fWide  bool
-	_      uint32 // padding
-}
-
 // SetFiles sets the current file drop data of the clipboard.
 func (c *ClipboardService) SetFiles(paths []string) error {
+	return c.SetFilesWithBitmap(paths, nil)
+}
+
+// SetFilesWithBitmap 在同一次剪贴板会话中发布图片和文件, 优先提供位图.
+func (c *ClipboardService) SetFilesWithBitmap(paths []string, bitmap image.Image) error {
+	files, err := fileDropData(paths)
+	if err != nil {
+		return err
+	}
+	var dib []byte
+	if bitmap != nil {
+		dib, err = encodeDIB(bitmap)
+		if err != nil {
+			log.WithError(err).Warn("failed to encode clipboard bitmap, copying file only")
+		}
+	}
+
 	return c.withOpenClipboard(func() error {
 		if !win.EmptyClipboard() {
 			return lastError("EmptyClipboard")
 		}
-		// https://docs.microsoft.com/en-us/windows/win32/shell/clipboard#cf_hdrop
-		var utf16 []uint16
-		for _, path := range paths {
-			_utf16, err := syscall.UTF16FromString(path)
-			if err != nil {
-				return err
+		if len(dib) > 0 {
+			if err := setClipboardBytes(win.CF_DIB, dib); err != nil {
+				log.WithError(err).Warn("failed to set clipboard bitmap, copying file only")
 			}
-			utf16 = append(utf16, _utf16...)
 		}
-		utf16 = append(utf16, uint16(0))
-
-		const dropFilesSize = unsafe.Sizeof(DROPFILES{}) - 4
-
-		size := dropFilesSize + uintptr((len(utf16))*2+2)
-
-		hMem := win.GlobalAlloc(win.GHND, size)
-		if hMem == 0 {
-			return lastError("GlobalAlloc")
-		}
-
-		p := win.GlobalLock(hMem)
-		if p == nil {
-			return lastError("GlobalLock()")
-		}
-
-		zeroMem := make([]byte, size)
-		win.MoveMemory(p, unsafe.Pointer(&zeroMem[0]), size)
-
-		pD := (*DROPFILES)(p)
-		pD.pFiles = dropFilesSize
-		pD.fWide = false
-		pD.fNC = true
-		win.MoveMemory(unsafe.Pointer(uintptr(p)+dropFilesSize), unsafe.Pointer(&utf16[0]), uintptr(len(utf16)*2))
-
-		win.GlobalUnlock(hMem)
-
-		if 0 == win.SetClipboardData(win.CF_HDROP, win.HANDLE(hMem)) {
-			// We need to free hMem.
-			defer win.GlobalFree(hMem)
-
-			return lastError("SetClipboardData")
-		}
-		// The system now owns the memory referred to by hMem.
-
-		return nil
+		return setClipboardBytes(win.CF_HDROP, files)
 	})
+}
+
+func encodeDIB(bitmap image.Image) ([]byte, error) {
+	var buf bytes.Buffer
+	if err := bmp.Encode(&buf, bitmap); err != nil {
+		return nil, err
+	}
+	// CF_DIB 从 BITMAPINFOHEADER 开始, 不包含 BMP 的 14 字节文件头.
+	const fileHeaderSize = 14
+	return buf.Bytes()[fileHeaderSize:], nil
+}
+
+func fileDropData(paths []string) ([]byte, error) {
+	// DROPFILES 在 32 位和 64 位系统上都是 20 字节, 后接双零结尾的 UTF-16 路径列表.
+	const headerSize = 20
+	data := make([]byte, headerSize)
+	binary.LittleEndian.PutUint32(data, headerSize) // pFiles
+	binary.LittleEndian.PutUint32(data[16:], 1)     // fWide
+	for _, path := range paths {
+		name, err := syscall.UTF16FromString(path)
+		if err != nil {
+			return nil, err
+		}
+		for _, ch := range name {
+			data = binary.LittleEndian.AppendUint16(data, ch)
+		}
+	}
+	return binary.LittleEndian.AppendUint16(data, 0), nil
+}
+
+func setClipboardBytes(format uint32, data []byte) error {
+	size := uintptr(len(data))
+	hMem := win.GlobalAlloc(win.GHND, size)
+	if hMem == 0 {
+		return lastError("GlobalAlloc")
+	}
+	p := win.GlobalLock(hMem)
+	if p == nil {
+		win.GlobalFree(hMem)
+		return lastError("GlobalLock")
+	}
+	win.MoveMemory(p, unsafe.Pointer(&data[0]), size)
+	win.GlobalUnlock(hMem)
+
+	// 写入成功后内存归系统所有, 失败时由调用方释放.
+	if win.SetClipboardData(format, win.HANDLE(hMem)) == 0 {
+		win.GlobalFree(hMem)
+		return lastError("SetClipboardData")
+	}
+	return nil
 }
 
 // 所有请求共享同一个 Windows 剪贴板, 只串行执行打开到关闭之间的操作.

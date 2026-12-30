@@ -19,7 +19,7 @@ clipboard-online 是一款可以帮你在 💻Windows 和 📱iOS 之间分享�
 
 2. 源码编译(只在 Windows 下可用，其他平台未知)
 
-    构建之前，请确保你已经安装了 golang. 如果没有，可能你需要[这个](https://golang.org/dl/)
+    构建需要 [Go 1.24 或更高版本](https://go.dev/dl/)。
 
     - `git clone git@github.com:YanxinTang/clipboard-online.git`
     - `cd clipboard-online`
@@ -44,6 +44,12 @@ clipboard-online 是一款可以帮你在 💻Windows 和 📱iOS 之间分享�
 
 3. 设置 ip 地址和 authkey （默认是空字符串）。参考 [https://www.kejiwanjia.com/jiaocheng/zheteng/83030.html](https://www.kejiwanjia.com/jiaocheng/zheteng/83030.html)。
 4. 玩的开心...😊
+
+#### 粘贴 iPhone 截图
+
+单独发送一张 HEIC 或 HEIF 图片后，可以在支持图片的应用里按 `Ctrl+V` 粘贴。Windows 端在本机解码，同时提供位图和 PNG 文件，无需修改快捷指令。粘贴到文件夹或通过接口读回时会得到 PNG。
+
+原图和 PNG 都遵循 `reserveHistory` 设置。一次发送多个文件、图片解码失败或编码尺寸超过 16,777,216 像素时，仍按原文件传输。
 
 ### Android 用户
 

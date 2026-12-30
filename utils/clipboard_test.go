@@ -1,7 +1,11 @@
 package utils
 
 import (
+	"bytes"
+	"encoding/binary"
 	"errors"
+	"image"
+	"image/color"
 	"runtime"
 	"strings"
 	"sync/atomic"
@@ -9,6 +13,36 @@ import (
 
 	"github.com/lxn/win"
 )
+
+func TestEncodeDIB(t *testing.T) {
+	img := image.NewNRGBA(image.Rect(0, 0, 1, 2))
+	img.SetNRGBA(0, 0, color.NRGBA{R: 255, A: 255})
+	img.SetNRGBA(0, 1, color.NRGBA{B: 255, A: 255})
+	data, err := encodeDIB(img)
+	if err != nil {
+		t.Fatal(err)
+	}
+	order := binary.LittleEndian
+	if len(data) != 48 || order.Uint32(data) != 40 || order.Uint32(data[4:]) != 1 ||
+		order.Uint32(data[8:]) != 2 || order.Uint16(data[14:]) != 24 {
+		t.Fatalf("unexpected DIB header: %x", data)
+	}
+	// DIB 从底行开始以 BGR 排列像素, 每行按 4 字节对齐.
+	if !bytes.Equal(data[40:], []byte{255, 0, 0, 0, 0, 0, 255, 0}) {
+		t.Fatalf("unexpected pixels: %x", data[40:])
+	}
+}
+
+func TestFileDropData(t *testing.T) {
+	data, err := fileDropData([]string{"图", "b"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(data) != 30 || binary.LittleEndian.Uint32(data) != 20 || binary.LittleEndian.Uint32(data[16:]) != 1 ||
+		!bytes.Equal(data[20:], []byte{0xfe, 0x56, 0, 0, 'b', 0, 0, 0, 0, 0}) {
+		t.Fatalf("unexpected DROPFILES data: %x", data)
+	}
+}
 
 func TestClipboardKeepsOpeningThread(t *testing.T) {
 	previous := runtime.GOMAXPROCS(1)
